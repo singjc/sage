@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.15.0]
 ### Added
+- Optional rescoring with [redeem-scoring](https://crates.io/crates/redeem-scoring): set `rescore_model` (or `--rescore-model`) to `percolator`, `svm`, `lda`, `gbdt` or `mlp`, and `rescore_seed` (`--rescore-seed`, default 42) for cross-validation folds. Unset keeps Sage's linear discriminant. A failed rescoring falls back to it with a warning.
 - Support for named modifications using `{"mass": 15.9949, "name": "UniMod:35"}`
 - Radical z ions for ETD/ECD: set `database.ion_kinds` to `["c", "z_radical"]`. The existing `"z"` option retains the non-radical ion type.
 - IDPicker-based protein grouping with picked group FDR control (`protein_grouping` setting, enabled by default). Proteins are grouped using a bipartite graph greedy set cover approach, and protein group-level q-values are reported via target-decoy competition. New output columns: `protein_groups`, `num_protein_groups`, `protein_group_q`.
