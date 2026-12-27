@@ -334,6 +334,7 @@ impl Runner {
             .and_then(|_| self.rescore(model, &path, features.len()));
         let _ = std::fs::remove_file(&path);
         let (scores, peps) = result?;
+        anyhow::ensure!(scores.len() == features.len(), "PIN rows do not match PSMs");
         for (feature, (score, pep)) in features.iter_mut().zip(scores.into_iter().zip(peps)) {
             feature.discriminant_score = score as f32;
             feature.posterior_error = pep.log10().max(-324.0) as f32;

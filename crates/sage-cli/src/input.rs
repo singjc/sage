@@ -254,7 +254,7 @@ impl Input {
         if let Some(model) = &input.rescore_model {
             ensure!(
                 matches!(
-                    model.to_ascii_lowercase().as_str(),
+                    model.as_str(),
                     "percolator" | "svm" | "lda" | "gbdt" | "mlp"
                 ),
                 "unknown rescore model `{model}`"
