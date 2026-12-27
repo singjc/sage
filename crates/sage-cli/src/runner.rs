@@ -284,41 +284,28 @@ impl Runner {
     }
 
     fn spectrum_fdr(&self, features: &mut [Feature]) -> usize {
-        if let Some(model) = &self.parameters.rescore_model {
-            let start = Instant::now();
-            let filenames = self
-                .parameters
-                .mzml_paths
-                .iter()
-                .map(|url| {
-                    sage_cloudpath::filename(url)
-                        .unwrap_or_else(|| url.as_str())
-                        .to_string()
-                })
-                .collect::<Vec<_>>();
-            let path = std::env::temp_dir().join(format!(
-                "sage-{}-{}.pin",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .expect("system clock")
-                    .as_nanos()
-            ));
-            let result = std::fs::write(&path, self.pin_bytes(features, &filenames))
-                .map_err(anyhow::Error::from)
-                .and_then(|_| self.rescore(model, &path, features.len()));
-            let _ = std::fs::remove_file(&path);
-            let (scores, peps) = result.expect("redeem rescoring failed");
-            for (feature, (score, pep)) in features.iter_mut().zip(scores.into_iter().zip(peps)) {
-                feature.discriminant_score = score as f32;
-                feature.posterior_error = pep.log10().max(-324.0) as f32;
+        let rescored = match &self.parameters.rescore_model {
+            Some(model) => {
+                let start = Instant::now();
+                match self.redeem_scores(model, features) {
+                    Ok(()) => {
+                        info!("rescored with {} in {:?}", model, start.elapsed());
+                        true
+                    }
+                    Err(e) => {
+                        log::warn!("{model} rescoring failed ({e}), using the linear model");
+                        false
+                    }
+                }
             }
-            info!("rescored with {} in {:?}", model, start.elapsed());
-        } else if sage_core::ml::linear_discriminant::score_psms(
-            features,
-            self.parameters.precursor_tol,
-        )
-        .is_none()
+            None => false,
+        };
+        if !rescored
+            && sage_core::ml::linear_discriminant::score_psms(
+                features,
+                self.parameters.precursor_tol,
+            )
+            .is_none()
         {
             log::warn!("linear model fitting failed, falling back to heuristic discriminant score");
             features.par_iter_mut().for_each(|feat| {
@@ -327,6 +314,31 @@ impl Runner {
         }
         features.par_sort_unstable_by(|a, b| b.discriminant_score.total_cmp(&a.discriminant_score));
         sage_core::ml::qvalue::spectrum_q_value(features)
+    }
+
+    /// Scores `features` with a redeem-scoring model through a temporary PIN of them.
+    fn redeem_scores(&self, model: &str, features: &mut [Feature]) -> anyhow::Result<()> {
+        let filenames = self
+            .parameters
+            .mzml_paths
+            .iter()
+            .map(|url| {
+                sage_cloudpath::filename(url)
+                    .unwrap_or_else(|| url.as_str())
+                    .to_string()
+            })
+            .collect::<Vec<_>>();
+        let path = std::env::temp_dir().join(format!("sage-{}.pin", std::process::id()));
+        let result = std::fs::write(&path, self.pin_bytes(features, &filenames))
+            .map_err(anyhow::Error::from)
+            .and_then(|_| self.rescore(model, &path, features.len()));
+        let _ = std::fs::remove_file(&path);
+        let (scores, peps) = result?;
+        for (feature, (score, pep)) in features.iter_mut().zip(scores.into_iter().zip(peps)) {
+            feature.discriminant_score = score as f32;
+            feature.posterior_error = pep.log10().max(-324.0) as f32;
+        }
+        Ok(())
     }
 
     fn rescore(
