@@ -50,6 +50,8 @@ pub struct Search {
     pub annotate_matches: bool,
 
     pub score_type: ScoreType,
+    pub rescore_model: Option<String>,
+    pub rescore_seed: u64,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +83,8 @@ pub struct Input {
     pub write_pin: Option<bool>,
     pub write_report: Option<bool>,
     pub score_type: Option<ScoreType>,
+    pub rescore_model: Option<String>,
+    pub rescore_seed: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -225,6 +229,12 @@ impl Input {
         if let Some(annotate_matches) = matches.get_one::<bool>("annotate-matches").copied() {
             input.annotate_matches = Some(annotate_matches);
         }
+        if let Some(model) = matches.get_one::<String>("rescore-model") {
+            input.rescore_model = Some(model.clone());
+        }
+        if let Some(seed) = matches.get_one::<u64>("rescore-seed").copied() {
+            input.rescore_seed = Some(seed);
+        }
 
         // avoid to later panic if these parameters are not set (but doesn't check if files exist)
 
@@ -241,6 +251,15 @@ impl Input {
                 > 0,
             "`mzml_paths` must be set. For more information try '--help'"
         );
+        if let Some(model) = &input.rescore_model {
+            ensure!(
+                matches!(
+                    model.to_ascii_lowercase().as_str(),
+                    "percolator" | "svm" | "lda" | "gbdt" | "mlp"
+                ),
+                "unknown rescore model `{model}`"
+            );
+        }
 
         Ok(input)
     }
@@ -385,6 +404,8 @@ impl Input {
             protein_grouping: self.protein_grouping.unwrap_or(true),
             protein_grouping_peptide_fdr: self.protein_grouping_peptide_fdr.unwrap_or(0.01),
             score_type,
+            rescore_model: self.rescore_model,
+            rescore_seed: self.rescore_seed.unwrap_or(42),
         })
     }
 }

@@ -83,6 +83,12 @@ fn main() -> anyhow::Result<()> {
                 .action(clap::ArgAction::SetTrue)
                 .help("Write `.html` report file"),
         )
+        .arg(Arg::new("rescore-model").long("rescore-model"))
+        .arg(
+            Arg::new("rescore-seed")
+                .long("rescore-seed")
+                .value_parser(value_parser!(u64)),
+        )
         .arg(
             Arg::new("disable-telemetry")
                 .long("disable-telemetry-i-dont-want-to-improve-sage")

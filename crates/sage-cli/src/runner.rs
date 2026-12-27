@@ -17,6 +17,7 @@ use sage_core::scoring::{Feature, Scorer};
 use sage_core::spectrum::{ProcessedSpectrum, RawSpectrum, SpectrumProcessor};
 use sage_core::tmt::TmtQuant;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 // HTML report specific imports
@@ -283,8 +284,41 @@ impl Runner {
     }
 
     fn spectrum_fdr(&self, features: &mut [Feature]) -> usize {
-        if sage_core::ml::linear_discriminant::score_psms(features, self.parameters.precursor_tol)
-            .is_none()
+        if let Some(model) = &self.parameters.rescore_model {
+            let start = Instant::now();
+            let filenames = self
+                .parameters
+                .mzml_paths
+                .iter()
+                .map(|url| {
+                    sage_cloudpath::filename(url)
+                        .unwrap_or_else(|| url.as_str())
+                        .to_string()
+                })
+                .collect::<Vec<_>>();
+            let path = std::env::temp_dir().join(format!(
+                "sage-{}-{}.pin",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("system clock")
+                    .as_nanos()
+            ));
+            let result = std::fs::write(&path, self.pin_bytes(features, &filenames))
+                .map_err(anyhow::Error::from)
+                .and_then(|_| self.rescore(model, &path, features.len()));
+            let _ = std::fs::remove_file(&path);
+            let (scores, peps) = result.expect("redeem rescoring failed");
+            for (feature, (score, pep)) in features.iter_mut().zip(scores.into_iter().zip(peps)) {
+                feature.discriminant_score = score as f32;
+                feature.posterior_error = pep.log10().max(-324.0) as f32;
+            }
+            info!("rescored with {} in {:?}", model, start.elapsed());
+        } else if sage_core::ml::linear_discriminant::score_psms(
+            features,
+            self.parameters.precursor_tol,
+        )
+        .is_none()
         {
             log::warn!("linear model fitting failed, falling back to heuristic discriminant score");
             features.par_iter_mut().for_each(|feat| {
@@ -293,6 +327,71 @@ impl Runner {
         }
         features.par_sort_unstable_by(|a, b| b.discriminant_score.total_cmp(&a.discriminant_score));
         sage_core::ml::qvalue::spectrum_q_value(features)
+    }
+
+    fn rescore(
+        &self,
+        model: &str,
+        path: &Path,
+        len: usize,
+    ) -> anyhow::Result<(Vec<f64>, Vec<f64>)> {
+        use redeem_scoring::{
+            percolate, read_pin, MemLimit, PercolatorConfig, RescoreConfig, Sizing,
+        };
+        let pin = read_pin(
+            path,
+            MemLimit {
+                bytes: u64::MAX,
+                spill_dir: std::env::temp_dir(),
+                sizing: Sizing::Fixed,
+            },
+        )
+        .map_err(anyhow::Error::msg)?;
+        if model == "percolator" {
+            let result = percolate(
+                &pin,
+                &PercolatorConfig {
+                    seed: self.parameters.rescore_seed,
+                    target: None,
+                    decoy: None,
+                    weights: None,
+                    tdc: true,
+                    threads: rayon::current_num_threads(),
+                    static_model: false,
+                    init_weights: None,
+                    overrule: false,
+                    verbose: 0,
+                    test_fdr: 0.01,
+                    selection_fdr: 0.01,
+                    initial_selection_fdr: 0.01,
+                    pin: None,
+                },
+            )
+            .map_err(anyhow::Error::msg)?;
+            let lowest = result.scores.iter().copied().fold(f64::INFINITY, f64::min);
+            let mut scores = vec![lowest; len];
+            let mut peps = vec![1.0; len];
+            for ((&row, &score), &pep) in result.rows.iter().zip(&result.scores).zip(&result.pep) {
+                scores[row] = score;
+                peps[row] = pep;
+            }
+            Ok((scores, peps))
+        } else {
+            let result = redeem_learners::rescore_with(
+                &pin,
+                model,
+                &serde_json::Value::Null,
+                &RescoreConfig {
+                    seed: self.parameters.rescore_seed,
+                    ..Default::default()
+                },
+            )
+            .map_err(anyhow::Error::msg)?;
+            Ok((
+                result.score.into_iter().map(f64::from).collect(),
+                result.pep,
+            ))
+        }
     }
 
     // Create a path for `file_name` in the specified output directory, if it exists,
@@ -1090,9 +1189,7 @@ impl Runner {
         record
     }
 
-    pub fn write_pin(&self, features: &[Feature], filenames: &[String]) -> anyhow::Result<Url> {
-        let path = self.make_path("results.sage.pin");
-
+    fn pin_bytes(&self, features: &[Feature], filenames: &[String]) -> Vec<u8> {
         let mut wtr = csv::WriterBuilder::new()
             .delimiter(b'\t')
             .from_writer(vec![]);
@@ -1141,17 +1238,22 @@ impl Runner {
 
         let re = regex::Regex::new(r"scan=(\d+)").expect("This is valid regex");
 
-        wtr.write_byte_record(&headers)?;
+        wtr.write_byte_record(&headers).expect("PIN writer failed");
         for record in features
             .into_par_iter()
             .map(|feat| self.serialize_pin(&re, feat, filenames))
             .collect::<Vec<_>>()
         {
-            wtr.write_byte_record(&record)?;
+            wtr.write_byte_record(&record).expect("PIN writer failed");
         }
 
-        wtr.flush()?;
-        let bytes = wtr.into_inner()?;
+        wtr.flush().expect("PIN writer failed");
+        wtr.into_inner().expect("PIN writer failed")
+    }
+
+    pub fn write_pin(&self, features: &[Feature], filenames: &[String]) -> anyhow::Result<Url> {
+        let path = self.make_path("results.sage.pin");
+        let bytes = self.pin_bytes(features, filenames);
         sage_cloudpath::write_bytes_sync(&path, bytes)?;
         Ok(path)
     }
